@@ -57,8 +57,16 @@ for i,b in enumerate(books):
  for j in sorted({j for field in ('invoice','voucher') if norm(b[field]) for j in index.get(norm(b[field]), [])}):
   t=twos[j]; score=ratio(name(b['supplier']),name(t['supplier'])) if name(b['supplier']) and name(t['supplier']) else 0
   alias=confirmed_aliases.get(name(b['supplier'])) == t['gstin'].strip().upper()
-  if score>=75 or alias:
-   candidates[i].append((j,score,'Confirmed supplier alias' if alias else 'Name similarity'));reverse[j].append(i)
+  # Without a supplier GSTIN in the books, identical numbers alone are unsafe:
+  # different suppliers often reuse invoice series. Require date and all values,
+  # nonzero taxable value and tax; still flag the supplier for manual review.
+  amount_fields=('taxable','igst','cgst','sgst','cess')
+  evidence=(b['date'] is not None and b['date']==t['date'] and
+            abs(b['taxable'])>0 and any(abs(b[k])>0 for k in amount_fields[1:]) and
+            all(abs(b[k]-t[k])<=1.0 for k in amount_fields))
+  if score>=75 or alias or evidence:
+   method='Confirmed supplier alias' if alias else 'Name similarity' if score>=75 else 'Number/date/amount only'
+   candidates[i].append((j,score,method));reverse[j].append(i)
 for i,b in enumerate(books):
  c=candidates[i]; b['candidate_count']=len(c)
  b['j']=None;b['score']=None;b['match_basis']=None;b['supplier_method']=None
@@ -72,6 +80,7 @@ for i,b in enumerate(books):
   b['match_basis']=' and '.join(matched_fields)
   diffs=[abs(b[k]-t[k]) for k in ('taxable','igst','cgst','sgst','cess')]
   flags=[]
+  if method=='Number/date/amount only':flags.append('supplier name differs - verify')
   if b['match_basis']=='voucher':flags.append('voucher number match - verify')
   if b['date']!=t['date']:flags.append('date differs')
   if any(x>1.0 for x in diffs):flags.append('amount differs > ₹1')
@@ -79,7 +88,7 @@ for i,b in enumerate(books):
   b['status']='; '.join(flags) if flags else 'Candidate match - verify supplier'
 used={b['j'] for b in books if b['j'] is not None}
 wb=openpyxl.Workbook(); summary=wb.active;summary.title='Read me & summary'
-rows=[['GSTR-2B / books reconciliation - preliminary, not a GSTR-9 return'],['Scope','Books matched to B2B only. This source is not proof of invoice-wise ITC claimed in 3B.'],['Important','Books have no supplier GSTIN. Matches use normalized document OR voucher number and supplier name similarity >=75 or a user-confirmed supplier alias/GSTIN; all require verification.'],['Matching','One-to-one candidates only; duplicate or multiple candidates are not allocated. Date and individual tax/taxable differences > ₹1 flagged.'],['Limitations','Do not sum matched credit as final GSTR-9 ITC. Verify actual 3B, eligibility, RCM, reversals, blocked ITC, imports, amendments, prior/subsequent periods and source coverage.'],['Notes and amendments','B2B-CDNR and B2BA are copied for manual review, not netted or matched to invoices; avoid double counting amended invoices.'],['Duplicates','Possible duplicates are same normalized supplier name, document number and document date; split entries and genuine repeats need investigation.'],['Book coverage warning', 'CG-HAZIRA is missing; Hazira capital goods cannot be fully reconciled.' if not (ROOT/'CREDIT'/'CG-HAZIRA.xls').exists() else 'CG-HAZIRA covers 1-Apr-25 to 30-Apr-25 only; remaining book coverage is not independently verified.'],[],['Counts','Rows'],['Books rows',len(books)],['B2B rows',len(twos)]]
+rows=[['GSTR-2B / books reconciliation - preliminary, not a GSTR-9 return'],['Scope','Books matched to B2B only. This source is not proof of invoice-wise ITC claimed in 3B.'],['Important','Books have no supplier GSTIN. Matches require invoice or voucher number plus supplier-name similarity >=75, confirmed alias/GSTIN, or matching date and amounts; name-independent candidates require review.'],['Matching','One-to-one candidates only; duplicate or multiple candidates are not allocated. Name-independent candidates require matching date and taxable/tax values within ₹1 and nonzero tax; supplier identity is unverified.'],['Limitations','Do not sum matched credit as final GSTR-9 ITC. Verify actual 3B, eligibility, RCM, reversals, blocked ITC, imports, amendments, prior/subsequent periods and source coverage.'],['Notes and amendments','B2B-CDNR and B2BA are copied for manual review, not netted or matched to invoices; avoid double counting amended invoices.'],['Duplicates','Possible duplicates are same normalized supplier name, document number and document date; split entries and genuine repeats need investigation.'],['Book coverage warning', 'CG-HAZIRA is missing; Hazira capital goods cannot be fully reconciled.' if not (ROOT/'CREDIT'/'CG-HAZIRA.xls').exists() else 'CG-HAZIRA covers 1-Apr-25 to 30-Apr-25 only; remaining book coverage is not independently verified.'],[],['Counts','Rows'],['Books rows',len(books)],['B2B rows',len(twos)]]
 for status,n in sorted(Counter(b['status'] for b in books).items()):rows.append([status,n])
 rows += [['B2B rows not uniquely allocated',len(twos)-len(used)],[],['Provisional B2B amounts by books category','Count','IGST','CGST','SGST','Cess'],['Only one-to-one candidates without date/tax differences or reverse charge flags; supplier and claim verification still required.']]
 for category in ('Capital goods','Inputs','Services'):
