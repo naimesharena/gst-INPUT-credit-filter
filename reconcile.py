@@ -52,28 +52,31 @@ for j,t in enumerate(twos):
  if norm(t['invoice']):index[norm(t['invoice'])].append(j)
 candidates=defaultdict(list); reverse=defaultdict(list)
 for i,b in enumerate(books):
- for j in index.get(norm(b['invoice']),[]):
+ for j in sorted({j for field in ('invoice','voucher') if norm(b[field]) for j in index.get(norm(b[field]), [])}):
   t=twos[j]; score=ratio(name(b['supplier']),name(t['supplier'])) if name(b['supplier']) and name(t['supplier']) else 0
   if score>=75:
    candidates[i].append((j,score));reverse[j].append(i)
 for i,b in enumerate(books):
  c=candidates[i]; b['candidate_count']=len(c)
- b['j']=None;b['score']=None
- if not norm(b['invoice']) or not b['date']:b['status']='Missing invoice number/date - review'
+ b['j']=None;b['score']=None;b['match_basis']=None
+ if not (norm(b['invoice']) or norm(b['voucher'])) or not b['date']:b['status']='Missing document/voucher number or date - review'
  elif i in dup_ids:b['status']='Possible duplicate in books - review'
  elif not c:b['status']='No supplier/invoice candidate in B2B'
  elif len(c)!=1 or len(reverse[c[0][0]])!=1:b['status']='Multiple possible matches - review'
  else:
   j,score=c[0];t=twos[j]; b['j']=j;b['score']=round(score,1)
+  matched_fields=[field for field in ('invoice','voucher') if norm(b[field]) and norm(b[field])==norm(t['invoice'])]
+  b['match_basis']=' and '.join(matched_fields)
   diffs=[abs(b[k]-t[k]) for k in ('taxable','igst','cgst','sgst','cess')]
   flags=[]
+  if b['match_basis']=='voucher':flags.append('voucher number match - verify')
   if b['date']!=t['date']:flags.append('date differs')
   if any(x>1.0 for x in diffs):flags.append('amount differs > ₹1')
   if t['reverse'].strip().lower() not in ('no','n',''):flags.append('reverse charge review')
   b['status']='; '.join(flags) if flags else 'Candidate match - verify supplier'
 used={b['j'] for b in books if b['j'] is not None}
 wb=openpyxl.Workbook(); summary=wb.active;summary.title='Read me & summary'
-rows=[['GSTR-2B / books reconciliation - preliminary, not a GSTR-9 return'],['Scope','Books matched to B2B only. This source is not proof of invoice-wise ITC claimed in 3B.'],['Important','Books have no supplier GSTIN. Matches use normalized document number and supplier name similarity >=75; all require supplier verification.'],['Matching','One-to-one candidates only; duplicate or multiple candidates are not allocated. Date and individual tax/taxable differences > ₹1 flagged.'],['Limitations','Do not sum matched credit as final GSTR-9 ITC. Verify actual 3B, eligibility, RCM, reversals, blocked ITC, imports, amendments, prior/subsequent periods and source coverage.'],['Notes and amendments','B2B-CDNR and B2BA are copied for manual review, not netted or matched to invoices; avoid double counting amended invoices.'],['Duplicates','Possible duplicates are same normalized supplier name, document number and document date; split entries and genuine repeats need investigation.'],['Book coverage warning','CG-HAZIRA book covers 1-Apr-25 to 30-Apr-25 only; remaining nine-file period coverage is not independently verified.'],[],['Counts','Rows'],['Books rows',len(books)],['B2B rows',len(twos)]]
+rows=[['GSTR-2B / books reconciliation - preliminary, not a GSTR-9 return'],['Scope','Books matched to B2B only. This source is not proof of invoice-wise ITC claimed in 3B.'],['Important','Books have no supplier GSTIN. Matches use normalized document OR voucher number and supplier name similarity >=75; all require supplier verification.'],['Matching','One-to-one candidates only; duplicate or multiple candidates are not allocated. Date and individual tax/taxable differences > ₹1 flagged.'],['Limitations','Do not sum matched credit as final GSTR-9 ITC. Verify actual 3B, eligibility, RCM, reversals, blocked ITC, imports, amendments, prior/subsequent periods and source coverage.'],['Notes and amendments','B2B-CDNR and B2BA are copied for manual review, not netted or matched to invoices; avoid double counting amended invoices.'],['Duplicates','Possible duplicates are same normalized supplier name, document number and document date; split entries and genuine repeats need investigation.'],['Book coverage warning', 'CG-HAZIRA is missing; Hazira capital goods cannot be fully reconciled.' if not (ROOT/'CREDIT'/'CG-HAZIRA.xls').exists() else 'CG-HAZIRA covers 1-Apr-25 to 30-Apr-25 only; remaining book coverage is not independently verified.'],[],['Counts','Rows'],['Books rows',len(books)],['B2B rows',len(twos)]]
 for status,n in sorted(Counter(b['status'] for b in books).items()):rows.append([status,n])
 rows += [['B2B rows not uniquely allocated',len(twos)-len(used)],[],['Provisional B2B amounts by books category','Count','IGST','CGST','SGST','Cess'],['Only one-to-one candidates without date/tax differences or reverse charge flags; supplier and claim verification still required.']]
 for category in ('Capital goods','Inputs','Services'):
@@ -83,11 +86,11 @@ rows += [[],['Book file','Period']]+[list(x) for x in periods]
 for r in rows:summary.append(r)
 bookfields=['file','row','category','location','posting','supplier','voucher_type','voucher','invoice','date','taxable','igst','cgst','sgst','cess']
 twofields=['row','gstin','supplier','invoice','type','date','reverse','taxable','igst','cgst','sgst','cess','period']
-headers=['Book '+x for x in bookfields]+['Status','Candidate count','Supplier similarity /100']+['B2B '+x for x in twofields]+['Difference book minus B2B '+x for x in ('taxable','igst','cgst','sgst','cess')]
+headers=['Book '+x for x in bookfields]+['Status','Candidate count','Supplier similarity /100','Number matched on']+['B2B '+x for x in twofields]+['Difference book minus B2B '+x for x in ('taxable','igst','cgst','sgst','cess')]
 s=wb.create_sheet('Books reconciliation');s.append(headers)
 for b in books:
  t=twos[b['j']] if b['j'] is not None else None
- s.append([b[x] for x in bookfields]+[b['status'],b['candidate_count'],b['score']]+([t[x] for x in twofields] if t else [None]*len(twofields))+([round(b[x]-t[x],2) for x in ('taxable','igst','cgst','sgst','cess')] if t else [None]*5))
+ s.append([b[x] for x in bookfields]+[b['status'],b['candidate_count'],b['score'],b['match_basis']]+([t[x] for x in twofields] if t else [None]*len(twofields))+([round(b[x]-t[x],2) for x in ('taxable','igst','cgst','sgst','cess')] if t else [None]*5))
 s=wb.create_sheet('Possible book duplicates');s.append(['Duplicate group']+['Book '+x for x in bookfields])
 g=0
 for key,ids in dups.items():
